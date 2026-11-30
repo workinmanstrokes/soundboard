@@ -4,6 +4,7 @@ import { INK_CREAM, inkFor } from './lib/color.js';
 import { createEngine } from './lib/engine.js';
 import { classifyLicense, formatAttribution } from './lib/licenses.js';
 import { padMark } from './lib/marks.js';
+import { parseSoundHash, shareLinkFor } from './lib/share.js';
 import { bootTelemetry, currentStats, setStatsEnabled, track } from './telemetry.js';
 
 const PAD_KEY = 'soundboard.pads.v2';
@@ -294,7 +295,32 @@ function renderPads() {
     const meta = document.createElement('span');
     meta.className = 'pad-meta';
     meta.textContent = metaLabel(pad);
-    btn.append(mark, name, meta);
+    // Per-sound share: a small corner control, not a nested <button>
+    // (invalid inside a <button>). Its own pointerdown is swallowed so
+    // tapping it never plays the pad.
+    const share = document.createElement('span');
+    share.className = 'pad-share';
+    share.setAttribute('role', 'button');
+    share.tabIndex = 0;
+    share.setAttribute('aria-label', 'Share ' + pad.label);
+    share.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7 7l5-5 5 5"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/></svg>';
+    share.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sharePad(pad);
+    });
+    share.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    share.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        sharePad(pad);
+      }
+    });
+    btn.append(mark, name, meta, share);
     btn.addEventListener('pointerdown', (e) => onPadPointer(e, pad, btn));
     btn.addEventListener('pointerup', () => btn.classList.remove('pressed'));
     btn.addEventListener('pointercancel', () => btn.classList.remove('pressed'));
@@ -308,6 +334,8 @@ function renderPads() {
 function onPadPointer(e, pad, btn) {
   if (e.button) return;
   e.preventDefault();
+  // A deep-link highlight clears the first time any pad is tapped.
+  document.querySelectorAll('.pad.shared').forEach((el) => el.classList.remove('shared'));
   if (editArmed) {
     editArmed = false;
     updateBanner();
@@ -812,6 +840,92 @@ async function downloadPad(pad) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+// The id a shared link points at: the starter sound id for pack sounds
+// (stable across devices), the pad id for saved clips and recordings
+// (resolves only on this device — the board still loads normally elsewhere).
+function shareIdFor(pad) {
+  return pad.kind === 'starter' ? pad.soundId : pad.id;
+}
+
+async function soundBlob(pad) {
+  if (pad.kind === 'starter') {
+    const def = catalog.find((s) => s.id === pad.soundId);
+    if (!def) return null;
+    const res = await fetch(def.file);
+    if (!res.ok) return null;
+    return res.blob();
+  }
+  return getClip(pad.clipId);
+}
+
+async function copyShareLink(pad) {
+  const link = shareLinkFor(shareIdFor(pad));
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(link);
+    copied = true;
+  } catch (_) {
+    // Clipboard API unavailable (older browsers, insecure contexts):
+    // fall back to a temporary textarea + execCommand.
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = link;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      ta.remove();
+    } catch (_) { copied = false; }
+  }
+  setStatus(copied
+    ? 'Link copied — send it to share “' + pad.label + '”.'
+    : 'Copy this link to share “' + pad.label + '”: ' + link);
+}
+
+// Share one sound. Preferred path: the system share sheet with the actual
+// audio file (WhatsApp, Messenger, …). Anything that stops that — no
+// navigator.share, files not supported here, sheet cancelled or failed —
+// falls through to copying the deep link instead, silently. Never an
+// error toast for a cancelled share sheet.
+async function sharePad(pad) {
+  try {
+    const blob = await soundBlob(pad);
+    if (blob && typeof navigator.share === 'function') {
+      const file = new File([blob], slug(pad.label) + (pad.kind === 'starter' ? '.wav' : '.' + extFor(blob.type)), { type: blob.type || 'audio/wav' });
+      // navigator.canShare is guarded: some browsers have share() but no
+      // canShare(). When it exists, only offer files it accepts.
+      if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: pad.label + ' — Laugh Pad' });
+        setStatus('Shared “' + pad.label + '”.');
+        return;
+      }
+    }
+  } catch (_) {
+    // Cancelled, failed, or files not supported: fall through to the link.
+  }
+  await copyShareLink(pad);
+}
+
+// Deep link: #sound=<id> opens the board with that pad scrolled into
+// view and highlighted. Play is best effort only — browsers block audio
+// before a user tap, so the sound usually stays silent until he taps the
+// pad. The highlight is the guarantee. An unknown id does nothing; the
+// board loads normally.
+function handleDeepLink() {
+  const id = parseSoundHash(location.hash);
+  if (!id) return;
+  const pad = pads.find((p) => p.kind === 'starter' && p.soundId === id)
+    || pads.find((p) => p.id === id);
+  if (!pad) return;
+  const el = document.querySelector(`[data-pad-id="${CSS.escape(pad.id)}"]`);
+  if (!el) return;
+  el.classList.add('shared');
+  el.scrollIntoView({ block: 'center' });
+  setStatus('“' + pad.label + '” — tap it to play.');
+  playPad(pad, { quiet: true });
+}
+
 async function deletePad(pad) {
   if (pad.clipId) {
     try { await deleteClip(pad.clipId); } catch (_) { /* still drop the pad */ }
@@ -1058,6 +1172,7 @@ async function boot() {
   setStatus('Loading sounds…');
   await preload();
   setStatus(pads.length + ' sounds ready');
+  handleDeepLink();
   if (location.hash === '#test') {
     window.__sb = {
       activeVoices: () => engine.activeCount,
