@@ -149,6 +149,21 @@ microphone (recording, requested only when you tap Record) and internet
 7. Regression pass: verify rename/delete/download, macros, and on-device
    persistence, then ship the update.
 
+## Tester update notes (VEX 4.7/10, suggestions 827–828 — mic recorder)
+
+The recorder was still unverified, so this update narrows what can go
+wrong on first real use instead of claiming a device test: a live input
+level meter shows a muted/wrong mic while recording; capture is capped at
+64 kbps so format and size are predictable (webm/opus, mp4 on iOS, about
+8 KB/s); empty, accidental-tap (<0.3 s), and oversize takes are rejected;
+a take is decoded before storing, then read back from on-device storage
+and decoded again before its pad appears; and the saved message names the
+format, size, and length, warning when the take sounds silent. The pure
+recorder logic is unit-tested (`tests/recorder.test.js`). Real-device
+grant/deny/save/replay rows in TESTING.md are still blank — the recorder
+stays a headline feature only until those rows pass or it is cut per
+milestone 3.
+
 ## Tester update notes (VEX 4.5/10, suggestions 548–564)
 
 - **Scope call:** the core is the tap loop + starter pack. Recorder, live

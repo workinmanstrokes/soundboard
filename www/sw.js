@@ -1,5 +1,5 @@
 /* Laugh Pad shell. Audio files are cache-first so taps stay local. */
-const CACHE_NAME = 'laughpad-v4';
+const CACHE_NAME = 'laughpad-v5';
 // Every game on the arcade site shares one cache storage, so only clear this game's own old caches (this app used to be 'soundboard-').
 const OWN = [CACHE_NAME.slice(0, CACHE_NAME.lastIndexOf('-') + 1), 'soundboard-'];
 const APP_SHELL = [
@@ -24,6 +24,7 @@ const APP_SHELL = [
   'lib/engine.js',
   'lib/licenses.js',
   'lib/marks.js',
+  'lib/recorder.js',
   'lib/voices.js',
   'data/starter-pack.json',
   'audio/airhorn.wav',

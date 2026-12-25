@@ -16,6 +16,17 @@ Run on each of: Android Chrome, iOS Safari, desktop Chrome.
 | Replay the recording, reload the page, replay again | ☐ | ☐ | ☐ |
 | Deny permission → clear message, board still works | ☐ | ☐ | ☐ |
 | Record past 60 s → auto-stops, recording is saved | ☐ | ☐ | ☐ |
+| Level meter moves while speaking; stays flat with mic muted | ☐ | ☐ | ☐ |
+| Saved message names format/size/length (e.g. WEBM or M4A, KB, s) | ☐ | ☐ | ☐ |
+| Muted-mic take saves with a "sounds silent" warning | ☐ | ☐ | ☐ |
+| Instant stop (<0.3 s) is rejected as too short, no pad added | ☐ | ☐ | ☐ |
+
+Automated coverage (no microphone needed): `node --test tests/recorder.test.js`
+checks format choice (webm/opus → mp4 → ogg), the 64 kbps size bound,
+empty/too-short/oversize rejection, and silent-take detection. In-app, a
+take is decoded before storing and read back from on-device storage and
+decoded again before its pad is added, so a saved pad has already survived
+the reload path once. None of that replaces the device rows above.
 
 **Gate (milestone 3):** if recording fails on iOS Safari but works
 elsewhere, hide the recorder on iOS only; if it fails everywhere, remove it

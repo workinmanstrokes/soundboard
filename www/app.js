@@ -4,6 +4,15 @@ import { INK_CREAM, inkFor } from './lib/color.js';
 import { createEngine } from './lib/engine.js';
 import { classifyLicense, formatAttribution } from './lib/licenses.js';
 import { padMark } from './lib/marks.js';
+import {
+  classifyLevel,
+  describeTake,
+  extForMime,
+  peakLevel,
+  pickRecMime,
+  REC_BITRATE,
+  validateTake,
+} from './lib/recorder.js';
 import { parseSoundHash, shareLinkFor } from './lib/share.js';
 import { bootTelemetry, currentStats, setStatsEnabled, track } from './telemetry.js';
 
@@ -56,7 +65,10 @@ let recStream = null;
 let recStarted = 0;
 let recTimerId = 0;
 let recCapId = 0;
+let recAnalyser = null;
+let recLevelData = null;
 let discardTake = false;
+let recFailed = false;
 let deferredInstall = null;
 
 const volumeEl = $('volume');
@@ -536,19 +548,54 @@ function recorderSupported() {
 
 function pickMime() {
   if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
-  for (const type of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']) {
-    if (MediaRecorder.isTypeSupported(type)) return type;
-  }
-  return '';
+  return pickRecMime((type) => MediaRecorder.isTypeSupported(type));
 }
 
 function extFor(type) {
-  if (!type) return 'webm';
-  if (type.includes('mp4')) return 'm4a';
-  if (type.includes('ogg')) return 'ogg';
-  if (type.includes('mpeg') || type.includes('mp3')) return 'mp3';
-  if (type.includes('wav')) return 'wav';
-  return 'webm';
+  return extForMime(type);
+}
+
+// Live input level so a muted/wrong mic is visible while recording,
+// not discovered afterwards as a silent pad. Best-effort: if the
+// analyser cannot be built, recording still works without the meter.
+function startLevelMeter(stream) {
+  stopLevelMeter();
+  try {
+    const ctx = engine.ctx;
+    const source = ctx.createMediaStreamSource(stream);
+    recAnalyser = ctx.createAnalyser();
+    recAnalyser.fftSize = 512;
+    source.connect(recAnalyser);
+    recLevelData = new Float32Array(recAnalyser.fftSize);
+    recAnalyser._source = source;
+  } catch (_) {
+    recAnalyser = null;
+    recLevelData = null;
+  }
+  updateLevelMeter(0);
+}
+
+function stopLevelMeter() {
+  if (recAnalyser) {
+    try { recAnalyser._source.disconnect(); } catch (_) { /* already gone */ }
+    try { recAnalyser.disconnect(); } catch (_) { /* already gone */ }
+  }
+  recAnalyser = null;
+  recLevelData = null;
+  updateLevelMeter(0);
+}
+
+function updateLevelMeter(peak) {
+  const bar = $('recLevelBar');
+  if (bar) bar.style.width = Math.min(100, Math.round(peak * 140)) + '%';
+  const label = $('recLevel');
+  if (label) label.hidden = !recAnalyser;
+}
+
+function sampleLevel() {
+  if (!recAnalyser || !recLevelData) return;
+  recAnalyser.getFloatTimeDomainData(recLevelData);
+  updateLevelMeter(peakLevel([recLevelData]));
 }
 
 function resetRecUi() {
@@ -559,6 +606,7 @@ function resetRecUi() {
   $('recBtn').textContent = 'Record';
   $('recBtn').dataset.state = 'idle';
   $('recDiscard').hidden = true;
+  stopLevelMeter();
 }
 
 function micDeniedMessage(err) {
@@ -600,11 +648,25 @@ async function startRecording() {
   }
   recStream = stream;
   discardTake = false;
+  recFailed = false;
   const mime = pickMime();
   const chunks = [];
-  try {
-    mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-  } catch (_) {
+  // Cap the bitrate so file size is predictable (about 8 KB per second)
+  // whatever the browser default is; fall back to plainer options on
+  // browsers that reject the full set.
+  const optionSets = [
+    { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: REC_BITRATE },
+    mime ? { mimeType: mime } : {},
+    {},
+  ];
+  mediaRecorder = null;
+  for (const options of optionSets) {
+    try {
+      mediaRecorder = new MediaRecorder(stream, options);
+      break;
+    } catch (_) { /* try the next, plainer option set */ }
+  }
+  if (!mediaRecorder) {
     stream.getTracks().forEach((t) => t.stop());
     $('recStatus').textContent = 'This device cannot record audio. The pads still play.';
     return;
@@ -613,6 +675,21 @@ async function startRecording() {
   mediaRecorder.ondataavailable = (e) => {
     if (e.data && e.data.size) chunks.push(e.data);
   };
+  mediaRecorder.onerror = () => {
+    recFailed = true;
+    stopRecording(true);
+  };
+  // Mic unplugged / permission revoked mid-take: keep what was captured
+  // instead of hanging in the recording state.
+  stream.getAudioTracks().forEach((track) => {
+    track.onended = () => {
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        $('recStatus').textContent = 'The microphone stopped, so the take ended there.';
+        stopRecording(false);
+      }
+    };
+  });
+  startLevelMeter(stream);
   mediaRecorder.start(200);
   recStarted = Date.now();
   $('recBtn').textContent = 'Stop and save';
@@ -621,6 +698,7 @@ async function startRecording() {
   $('recStatus').textContent = 'Recording. It stops automatically at ' + MAX_RECORD_SECONDS + ' seconds and stays on this device.';
   recTimerId = setInterval(() => {
     $('recTimer').textContent = Math.floor((Date.now() - recStarted) / 1000) + 's';
+    sampleLevel();
   }, 200);
   recCapId = setTimeout(() => {
     if (mediaRecorder && mediaRecorder.state === 'recording') {
@@ -654,42 +732,67 @@ function finishStream() {
 
 async function saveTake(chunks, mime, discard, started) {
   if (discard) {
-    $('recStatus').textContent = 'Discarded. Nothing was saved.';
+    $('recStatus').textContent = recFailed
+      ? 'Recording hit a problem on this device, so that take was not saved. The pads still play.'
+      : 'Discarded. Nothing was saved.';
+    recFailed = false;
     return;
   }
   const blob = new Blob(chunks, { type: mime || 'audio/webm' });
-  if (!blob.size) {
-    $('recStatus').textContent = 'That take was empty. Try again.';
-    return;
-  }
-  if (blob.size > 4 * 1024 * 1024) {
-    $('recStatus').textContent = 'That recording is over 4 MB, so it was not saved. Try a shorter one.';
+  const gate = validateTake({ size: blob.size, elapsedMs: Date.now() - started });
+  if (!gate.ok) {
+    $('recStatus').textContent = gate.reason === 'too-large'
+      ? 'That recording is over 4 MB, so it was not saved. Try a shorter one.'
+      : gate.reason === 'too-short'
+        ? 'That was too short to save. Hold the take a little longer.'
+        : 'That take was empty. Try again.';
     return;
   }
   const id = uid();
+  let audio;
   try {
+    // Decode before storing: a take this device cannot decode back is
+    // not a playable pad, so it never reaches the board.
+    audio = await engine.decode(await blob.arrayBuffer());
+    if (!audio || !(audio.duration > 0)) throw new Error('unplayable take');
     await putClip(id, blob);
-    const audio = await engine.decode(await blob.arrayBuffer());
-    buffers.set('clip:' + id, audio);
+    // Read it back from on-device storage and decode that copy — the
+    // same path a reload takes — so "saved" means it survived storage,
+    // not just that the recorder produced bytes.
+    const stored = await getClip(id);
+    if (!stored || stored.size !== blob.size) throw new Error('read-back mismatch');
+    audio = await engine.decode(await stored.arrayBuffer());
+    if (!audio || !(audio.duration > 0)) throw new Error('unplayable stored take');
   } catch (_) {
-    $('recStatus').textContent = 'Could not store that recording on this device.';
+    try { await deleteClip(id); } catch (_) { /* nothing stored */ }
+    $('recStatus').textContent = 'That recording could not be saved as a playable pad on this device. Try again.';
     return;
   }
-  const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
+  buffers.set('clip:' + id, audio);
+  const channels = [];
+  for (let ch = 0; ch < audio.numberOfChannels; ch += 1) channels.push(audio.getChannelData(ch));
+  const peak = peakLevel(channels);
   pads.push({
     id,
     clipId: id,
     kind: 'recording',
     label: 'Recording ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
     colour: PALETTE[pads.length % PALETTE.length],
-    duration: seconds,
+    duration: Math.max(1, Math.round(audio.duration)),
     source: 'Microphone on this device',
     licenseName: 'Your recording',
   });
   savePads();
   renderPads();
-  $('recStatus').textContent = 'Saved on this device.';
-  setStatus('Recording added to the board.');
+  $('recStatus').textContent = describeTake({
+    mime: blob.type,
+    size: blob.size,
+    seconds: audio.duration,
+    peak,
+  });
+  setStatus(classifyLevel(peak) === 'silent'
+    ? 'Recording added, but it sounds silent.'
+    : 'Recording added to the board.');
 }
 
 async function previewResult(result) {
