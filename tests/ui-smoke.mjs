@@ -87,7 +87,7 @@ try {
       text: document.body.innerText,
     };
   });
-  check(metrics.pads === 16, 'expected 16 pads, got ' + metrics.pads);
+  check(metrics.pads === 32, 'expected 32 pads, got ' + metrics.pads);
   check(metrics.padH >= 120, 'pad too small ' + metrics.padH);
   check(metrics.stopH >= 48, 'stop too small ' + metrics.stopH);
   check(metrics.overflow === false, 'horizontal overflow');
@@ -129,7 +129,7 @@ try {
   await page.waitForFunction(() => window.__micCalls >= 1, { timeout: 5000 });
   const denied = await page.$eval('#recStatus', (el) => el.textContent);
   check(/Microphone access is off/i.test(denied), 'denial message: ' + denied);
-  check(await page.evaluate(() => document.querySelectorAll('.pad').length === 16), 'board broke after denial');
+  check(await page.evaluate(() => document.querySelectorAll('.pad').length === 32), 'board broke after denial');
   await page.screenshot({ path: OUT + '/05-record-denied.png' });
   await page.click('.sheet-head [data-close]');
 
