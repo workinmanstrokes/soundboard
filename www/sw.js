@@ -1,5 +1,5 @@
 /* Laugh Pad shell. Audio files are cache-first so taps stay local. */
-const CACHE_NAME = 'laughpad-v5';
+const CACHE_NAME = 'laughpad-v6';
 // Every game on the arcade site shares one cache storage, so only clear this game's own old caches (this app used to be 'soundboard-').
 const OWN = [CACHE_NAME.slice(0, CACHE_NAME.lastIndexOf('-') + 1), 'soundboard-'];
 const APP_SHELL = [
@@ -25,6 +25,7 @@ const APP_SHELL = [
   'lib/licenses.js',
   'lib/marks.js',
   'lib/recorder.js',
+  'lib/share.js',
   'lib/voices.js',
   'data/starter-pack.json',
   'audio/airhorn.wav',
@@ -43,6 +44,22 @@ const APP_SHELL = [
   'audio/fart.wav',
   'audio/tada.wav',
   'audio/crickets.wav',
+  'audio/vine-boom.wav',
+  'audio/cash-register.wav',
+  'audio/doorbell.wav',
+  'audio/siren.wav',
+  'audio/explosion.wav',
+  'audio/goat.wav',
+  'audio/rooster.wav',
+  'audio/wolf-howl.wav',
+  'audio/glass-break.wav',
+  'audio/thunder.wav',
+  'audio/burp.wav',
+  'audio/party-horn.wav',
+  'audio/alarm-clock.wav',
+  'audio/dog-bark.wav',
+  'audio/sneeze.wav',
+  'audio/dramatic-sting.wav',
 ];
 
 self.addEventListener('install', (event) => {
